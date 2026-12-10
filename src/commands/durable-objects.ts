@@ -1,6 +1,7 @@
-import { Container, DurableObject, type Worker } from '../resources'
+import type { Worker } from '../resources'
 import type { Config } from '../types'
 import { type DurableObjectMigration, getLiveDurableObjectClasses, getNextMigrationTag, withDurableObjectClass } from '../utils/migrations'
+import { isContainer, isDurableObject } from './utils/resource-kind'
 
 export const getBoundDurableObjectClasses = (config: Config): Set<string> =>
 	new Set((config.durable_objects?.bindings ?? []).map((b: { class_name: string }) => b.class_name))
@@ -13,10 +14,10 @@ export const validateDurableObjects = (worker: Worker, existingConfig: Config): 
 	const workerName = worker.options.name
 	const deletedDurableObjects = worker.options.deletedDurableObjects ?? []
 	const classes = Object.values(worker.options.bindings ?? {}).flatMap(binding => {
-		if (binding instanceof DurableObject) {
+		if (isDurableObject(binding)) {
 			return [{ className: binding.options.className, renamedFrom: binding.options.renamedFrom || undefined }]
 		}
-		if (binding instanceof Container) {
+		if (isContainer(binding)) {
 			return [{ className: binding.options.className, renamedFrom: undefined }]
 		}
 		return []

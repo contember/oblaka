@@ -1,10 +1,11 @@
 import * as jsoncParser from 'jsonc-parser'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { Worker } from '../resources'
+import type { Worker } from '../resources'
 import type { Config, DefineFn, Resource } from '../types'
 import { deleteDurableObjectClasses, getBoundDurableObjectClasses, getRemovedDurableObjects, validateDurableObjects } from './durable-objects'
 import { tryReadFile } from './utils/fs'
+import { isWorker } from './utils/resource-kind'
 
 export const DEFAULT_CONFIG_FILE_NAME = 'wrangler.jsonc'
 
@@ -75,7 +76,7 @@ export class ResourceProcessor {
 			const worker = queue.shift()!
 			validateDurableObjects(worker, await this.readExistingConfig(worker))
 			for (const binding of Object.values(worker.options.bindings ?? {})) {
-				if (binding instanceof Worker) {
+				if (isWorker(binding)) {
 					queue.push(binding)
 				}
 			}
@@ -108,7 +109,7 @@ export class ResourceProcessor {
 			if (!binding) {
 				continue
 			}
-			if (binding instanceof Worker) {
+			if (isWorker(binding)) {
 				this.workers.push(binding)
 			}
 			const state = 'apply' in binding ? await this.resourceHandler.applyResource(binding) : undefined

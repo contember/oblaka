@@ -687,6 +687,132 @@ describe('ResourceProcessor', () => {
 		await fs.rm(entryDir, { recursive: true })
 	})
 
+	// An application and its provider can each install their own oblaka; the Worker classes then differ.
+	const copyOblakaSources = async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oblaka-copy-'))
+		await fs.cp(path.resolve('src'), path.join(dir, 'src'), { recursive: true })
+		return dir
+	}
+
+	test('processes a child worker built with another copy of oblaka', async () => {
+		const copyDir = await copyOblakaSources()
+		const parentDir = await createFixtureDir({})
+		const childDir = await createFixtureDir({})
+		const entryDir = await createFixtureDir({
+			'oblaka.ts': `
+				import { Worker } from '${path.resolve('src/resources/worker')}'
+				import { Worker as OtherWorker } from '${path.join(copyDir, 'src/resources/worker')}'
+				const child = new OtherWorker({
+					dir: '${childDir}'.replace(/\\\\/g, '/'),
+					name: 'child-worker',
+					compatibility_flags: [],
+					bindings: {},
+				})
+				if (child instanceof Worker) {
+					throw new Error('the copy must be a different module')
+				}
+				export default ({ env }) => new Worker({
+					dir: '${parentDir}'.replace(/\\\\/g, '/'),
+					name: 'parent-worker',
+					compatibility_flags: [],
+					bindings: { CHILD: child },
+				})
+			`,
+		})
+
+		const { written, writer } = captureWriter()
+		try {
+			await new ResourceProcessor(noopApplier, writer).run({ main: path.join(entryDir, 'oblaka.ts'), env: 'local' })
+
+			expect(written.map(w => w.path)).toEqual([path.join(parentDir, 'wrangler.jsonc'), path.join(childDir, 'wrangler.jsonc')])
+			const childConfig = JSON.parse(written[1]!.content.replace(/\/\*\*[\s\S]*?\*\/\n/, ''))
+			expect(childConfig.name).toBe('child-worker')
+		} finally {
+			await fs.rm(copyDir, { recursive: true })
+			await fs.rm(parentDir, { recursive: true })
+			await fs.rm(childDir, { recursive: true })
+			await fs.rm(entryDir, { recursive: true })
+		}
+	})
+
+	test('validates a child worker built with another copy of oblaka before writing any config', async () => {
+		const copyDir = await copyOblakaSources()
+		const childDir = await createFixtureDir({ 'wrangler.jsonc': JSON.stringify(defaultExistingDoConfig) })
+		const parentDir = await createFixtureDir({
+			'oblaka.ts': `
+				import { Worker } from '${path.resolve('src/resources/worker')}'
+				import { Worker as OtherWorker } from '${path.join(copyDir, 'src/resources/worker')}'
+				export default ({ env }) => new Worker({
+					dir: '${path.resolve('.')}'.replace(/\\\\/g, '/'),
+					name: 'parent',
+					compatibility_flags: [],
+					bindings: {
+						CHILD: new OtherWorker({
+							dir: '${childDir}'.replace(/\\\\/g, '/'),
+							name: 'child',
+							compatibility_flags: [],
+							bindings: {},
+						}),
+					},
+				})
+			`,
+		})
+		const { written, writer } = captureWriter()
+		try {
+			await expect(new ResourceProcessor(noopApplier, writer).run({ main: path.join(parentDir, 'oblaka.ts'), env: 'local' }))
+				.rejects.toThrow("Worker 'child'")
+			expect(written).toHaveLength(0)
+		} finally {
+			await fs.rm(copyDir, { recursive: true })
+			await fs.rm(childDir, { recursive: true })
+			await fs.rm(parentDir, { recursive: true })
+		}
+	})
+
+	test('keeps the durable objects and containers of a child worker built with another copy of oblaka', async () => {
+		const copyDir = await copyOblakaSources()
+		const childDir = await createFixtureDir({ 'wrangler.jsonc': JSON.stringify(defaultExistingDoConfig) })
+		const parentDir = await createFixtureDir({})
+		const entryDir = await createFixtureDir({
+			'oblaka.ts': `
+				import { Worker } from '${path.resolve('src/resources/worker')}'
+				import { Worker as OtherWorker } from '${path.join(copyDir, 'src/resources/worker')}'
+				import { DurableObject as OtherDurableObject } from '${path.join(copyDir, 'src/resources/do')}'
+				import { Container as OtherContainer } from '${path.join(copyDir, 'src/resources/container')}'
+				export default ({ env }) => new Worker({
+					dir: '${parentDir}'.replace(/\\\\/g, '/'),
+					name: 'parent',
+					compatibility_flags: [],
+					bindings: {
+						CHILD: new OtherWorker({
+							dir: '${childDir}'.replace(/\\\\/g, '/'),
+							name: 'child',
+							compatibility_flags: [],
+							bindings: {
+								DO: new OtherDurableObject({ name: 'my-do', className: 'MyDO' }),
+								OLD_DO: new OtherContainer({ name: 'old-do', className: 'OldDO', image: './Dockerfile', maxInstances: 1, instanceType: 'dev' }),
+							},
+						}),
+					},
+				})
+			`,
+		})
+		const { written, writer } = captureWriter()
+		try {
+			await new ResourceProcessor(noopApplier, writer).run({ main: path.join(entryDir, 'oblaka.ts'), env: 'local' })
+
+			expect(written).toHaveLength(2)
+			const childConfig = JSON.parse(written[1]!.content.replace(/\/\*\*[\s\S]*?\*\/\n/, ''))
+			expect(childConfig.durable_objects.bindings.map((b: { class_name: string }) => b.class_name)).toEqual(['MyDO', 'OldDO'])
+			expect(childConfig.migrations).toEqual(defaultExistingDoConfig.migrations)
+		} finally {
+			await fs.rm(copyDir, { recursive: true })
+			await fs.rm(childDir, { recursive: true })
+			await fs.rm(parentDir, { recursive: true })
+			await fs.rm(entryDir, { recursive: true })
+		}
+	})
+
 	test('applies resource state via resource handler', async () => {
 		const states = new Map<string, any>()
 		const applier: ResourceApplier = {
