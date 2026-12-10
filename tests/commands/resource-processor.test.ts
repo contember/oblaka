@@ -769,7 +769,7 @@ describe('ResourceProcessor', () => {
 		}
 	})
 
-	test('keeps the durable objects of a child worker built with another copy of oblaka', async () => {
+	test('keeps the durable objects and containers of a child worker built with another copy of oblaka', async () => {
 		const copyDir = await copyOblakaSources()
 		const childDir = await createFixtureDir({ 'wrangler.jsonc': JSON.stringify(defaultExistingDoConfig) })
 		const parentDir = await createFixtureDir({})
@@ -778,6 +778,7 @@ describe('ResourceProcessor', () => {
 				import { Worker } from '${path.resolve('src/resources/worker')}'
 				import { Worker as OtherWorker } from '${path.join(copyDir, 'src/resources/worker')}'
 				import { DurableObject as OtherDurableObject } from '${path.join(copyDir, 'src/resources/do')}'
+				import { Container as OtherContainer } from '${path.join(copyDir, 'src/resources/container')}'
 				export default ({ env }) => new Worker({
 					dir: '${parentDir}'.replace(/\\\\/g, '/'),
 					name: 'parent',
@@ -789,7 +790,7 @@ describe('ResourceProcessor', () => {
 							compatibility_flags: [],
 							bindings: {
 								DO: new OtherDurableObject({ name: 'my-do', className: 'MyDO' }),
-								OLD_DO: new OtherDurableObject({ name: 'old-do', className: 'OldDO' }),
+								OLD_DO: new OtherContainer({ name: 'old-do', className: 'OldDO', image: './Dockerfile', maxInstances: 1, instanceType: 'dev' }),
 							},
 						}),
 					},
