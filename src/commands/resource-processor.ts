@@ -2,9 +2,10 @@ import * as jsoncParser from 'jsonc-parser'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import type { Worker } from '../resources'
-import type { AnyBindable, Config, DefineFn, Resource } from '../types'
+import type { Config, DefineFn, Resource } from '../types'
 import { deleteDurableObjectClasses, getBoundDurableObjectClasses, getRemovedDurableObjects, validateDurableObjects } from './durable-objects'
 import { tryReadFile } from './utils/fs'
+import { isWorker } from './utils/resource-kind'
 
 export const DEFAULT_CONFIG_FILE_NAME = 'wrangler.jsonc'
 
@@ -22,12 +23,6 @@ export const validateConfigFileName = (name: string): string | undefined => {
 	}
 	return undefined
 }
-
-/**
- * Recognises a Worker by its resource kind, not by `instanceof`: a Worker built with another copy
- * of oblaka (an application and its provider each installing their own) is a different class.
- */
-const isWorker = (binding: AnyBindable): binding is Worker => 'getId' in binding && binding.getId().resource === 'worker'
 
 export class ResourceProcessor {
 	private workers: Worker[] = []
@@ -81,7 +76,7 @@ export class ResourceProcessor {
 			const worker = queue.shift()!
 			validateDurableObjects(worker, await this.readExistingConfig(worker))
 			for (const binding of Object.values(worker.options.bindings ?? {})) {
-				if (binding && isWorker(binding)) {
+				if (isWorker(binding)) {
 					queue.push(binding)
 				}
 			}

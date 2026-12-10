@@ -769,6 +769,49 @@ describe('ResourceProcessor', () => {
 		}
 	})
 
+	test('keeps the durable objects of a child worker built with another copy of oblaka', async () => {
+		const copyDir = await copyOblakaSources()
+		const childDir = await createFixtureDir({ 'wrangler.jsonc': JSON.stringify(defaultExistingDoConfig) })
+		const parentDir = await createFixtureDir({})
+		const entryDir = await createFixtureDir({
+			'oblaka.ts': `
+				import { Worker } from '${path.resolve('src/resources/worker')}'
+				import { Worker as OtherWorker } from '${path.join(copyDir, 'src/resources/worker')}'
+				import { DurableObject as OtherDurableObject } from '${path.join(copyDir, 'src/resources/do')}'
+				export default ({ env }) => new Worker({
+					dir: '${parentDir}'.replace(/\\\\/g, '/'),
+					name: 'parent',
+					compatibility_flags: [],
+					bindings: {
+						CHILD: new OtherWorker({
+							dir: '${childDir}'.replace(/\\\\/g, '/'),
+							name: 'child',
+							compatibility_flags: [],
+							bindings: {
+								DO: new OtherDurableObject({ name: 'my-do', className: 'MyDO' }),
+								OLD_DO: new OtherDurableObject({ name: 'old-do', className: 'OldDO' }),
+							},
+						}),
+					},
+				})
+			`,
+		})
+		const { written, writer } = captureWriter()
+		try {
+			await new ResourceProcessor(noopApplier, writer).run({ main: path.join(entryDir, 'oblaka.ts'), env: 'local' })
+
+			expect(written).toHaveLength(2)
+			const childConfig = JSON.parse(written[1]!.content.replace(/\/\*\*[\s\S]*?\*\/\n/, ''))
+			expect(childConfig.durable_objects.bindings.map((b: { class_name: string }) => b.class_name)).toEqual(['MyDO', 'OldDO'])
+			expect(childConfig.migrations).toEqual(defaultExistingDoConfig.migrations)
+		} finally {
+			await fs.rm(copyDir, { recursive: true })
+			await fs.rm(childDir, { recursive: true })
+			await fs.rm(parentDir, { recursive: true })
+			await fs.rm(entryDir, { recursive: true })
+		}
+	})
+
 	test('applies resource state via resource handler', async () => {
 		const states = new Map<string, any>()
 		const applier: ResourceApplier = {
