@@ -1,8 +1,8 @@
 import * as jsoncParser from 'jsonc-parser'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { Worker } from '../resources'
-import type { Config, DefineFn, Resource } from '../types'
+import type { Worker } from '../resources'
+import type { AnyBindable, Config, DefineFn, Resource } from '../types'
 import { deleteDurableObjectClasses, getBoundDurableObjectClasses, getRemovedDurableObjects, validateDurableObjects } from './durable-objects'
 import { tryReadFile } from './utils/fs'
 
@@ -22,6 +22,12 @@ export const validateConfigFileName = (name: string): string | undefined => {
 	}
 	return undefined
 }
+
+/**
+ * Recognises a Worker by its resource kind, not by `instanceof`: a Worker built with another copy
+ * of oblaka (an application and its provider each installing their own) is a different class.
+ */
+const isWorker = (binding: AnyBindable): binding is Worker => 'getId' in binding && binding.getId().resource === 'worker'
 
 export class ResourceProcessor {
 	private workers: Worker[] = []
@@ -75,7 +81,7 @@ export class ResourceProcessor {
 			const worker = queue.shift()!
 			validateDurableObjects(worker, await this.readExistingConfig(worker))
 			for (const binding of Object.values(worker.options.bindings ?? {})) {
-				if (binding instanceof Worker) {
+				if (binding && isWorker(binding)) {
 					queue.push(binding)
 				}
 			}
@@ -108,7 +114,7 @@ export class ResourceProcessor {
 			if (!binding) {
 				continue
 			}
-			if (binding instanceof Worker) {
+			if (isWorker(binding)) {
 				this.workers.push(binding)
 			}
 			const state = 'apply' in binding ? await this.resourceHandler.applyResource(binding) : undefined
