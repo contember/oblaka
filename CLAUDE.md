@@ -24,4 +24,4 @@ Steps to release a new version:
 3. `git tag vX.Y.Z`
 4. `git push && git push --tags`
 
-The release workflow runs lint, format check, typecheck, then `npm publish --provenance --access public`.
+The release workflow runs lint, format check, typecheck and tests, then `npm publish --provenance --access public`.
