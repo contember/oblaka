@@ -1,5 +1,5 @@
 import type { BindableResource, Config, Context, ResourceDestroyer } from '../types'
-import { assertJurisdiction, type Jurisdiction } from '../utils/jurisdiction'
+import { assertJurisdiction, type Jurisdiction, needsLookup } from '../utils/jurisdiction'
 
 export interface D1DatabaseState {
 	id: string
@@ -51,8 +51,10 @@ export class D1Database implements BindableResource<D1DatabaseState> {
 	async apply(args: { state?: D1DatabaseState; context: Context; dryRun: boolean }): Promise<D1DatabaseState> {
 		const { jurisdiction } = this.options
 		if (args.state) {
-			if (jurisdiction === undefined || args.state.jurisdiction === jurisdiction || args.dryRun) return args.state
-			return assertDatabaseIn(args.context, args.state, jurisdiction)
+			const { state } = args
+			return needsLookup(jurisdiction, { what: `D1 database "${state.name}"`, recorded: state.jurisdiction, dryRun: args.dryRun })
+				? assertDatabaseIn(args.context, state, jurisdiction)
+				: state
 		}
 		const remoteName = `${args.context.env}-${this.options.name}`
 		if (args.dryRun) {

@@ -70,12 +70,16 @@ export default define(({ env }) => {
 new R2Bucket({ name: 'uploads', jurisdiction: 'eu' })
 ```
 
-Cloudflare sets a jurisdiction when it creates the resource and never changes it. So:
+Cloudflare sets the jurisdiction of a database, bucket, queue or Workflow when it creates it and never changes it. So:
 
-- A deploy fails, and creates nothing, when a D1 database, R2 bucket or queue of that name already exists outside the jurisdiction. A Workflow or a Container is checked by Cloudflare, not by oblaka.
-- Dropping the option later moves nothing. A bucket recorded in the state stays bound where it lies.
+- A deploy fails when a D1 database, R2 bucket or queue of that name already exists elsewhere, and does not create a second one. (A bucket in `fedramp` is not looked for.) A Workflow is checked by wrangler.
+- Dropping the option later moves nothing. A bucket recorded in the state stays bound where it lies. If the state is lost too, the bucket is not found, and a new, empty one is created outside: keep the option as long as the bucket exists.
 - `locationHint` is not sent together with `jurisdiction`.
-- A Durable Object takes its jurisdiction in code, `env.ROOM.jurisdiction('eu')`, so there is no option for it.
+- Every definition of one resource must name the same jurisdiction.
+
+For a `Container` it is a placement constraint of the running instances (`constraints.jurisdiction`), which applies as long as the option is set. A Durable Object takes its jurisdiction in code, `env.ROOM.jurisdiction('eu')`, so there is no option for it.
+
+A Workflow's jurisdiction needs wrangler 4.152 or newer. An older one does not know the field.
 
 ### Generate local config
 

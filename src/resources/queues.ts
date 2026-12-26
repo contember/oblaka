@@ -1,5 +1,5 @@
 import type { BindableResource, Config, Context, ResourceDestroyer } from '../types'
-import { assertJurisdiction, type Jurisdiction } from '../utils/jurisdiction'
+import { assertJurisdiction, type Jurisdiction, needsLookup } from '../utils/jurisdiction'
 
 export interface QueueState {
 	id: string
@@ -54,8 +54,10 @@ export class Queue implements BindableResource<QueueState> {
 	public async apply(args: { state?: QueueState; context: Context; dryRun: boolean }): Promise<QueueState> {
 		const { jurisdiction } = this.options
 		if (args.state) {
-			if (jurisdiction === undefined || args.state.jurisdiction === jurisdiction || args.dryRun) return args.state
-			return assertQueueIn(args.context, args.state, jurisdiction)
+			const { state } = args
+			return needsLookup(jurisdiction, { what: `Queue "${state.name}"`, recorded: state.jurisdiction, dryRun: args.dryRun })
+				? assertQueueIn(args.context, state, jurisdiction)
+				: state
 		}
 		const remoteName = `${args.context.env}-${this.options.name}`
 

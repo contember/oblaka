@@ -1,8 +1,11 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
+import { CloudflareClient } from '../../src/client'
+import { ResourceProcessor } from '../../src/commands/resource-processor'
 import { Container } from '../../src/resources/container'
 import { D1Database, D1Destroyer } from '../../src/resources/d1'
 import { Queue } from '../../src/resources/queues'
 import { R2Bucket, R2BucketDestroyer } from '../../src/resources/r2'
+import { Worker } from '../../src/resources/worker'
 import { Workflow } from '../../src/resources/workflow'
 import type { Config } from '../../src/types'
 import type { Jurisdiction } from '../../src/utils/jurisdiction'
@@ -58,15 +61,26 @@ describe('without a jurisdiction, requests and output are the ones of 0.0.23', (
 
 describe('R2 bucket in a jurisdiction', () => {
 	const bucket = new R2Bucket({ name: 'files', locationHint: 'weur', jurisdiction: 'eu' })
-
-	test('is created with the header and without a location hint', async () => {
-		const { context, calls } = mockContext({
-			'[eu] GET /r2/buckets': { buckets: [] },
-			'GET /r2/buckets': { buckets: [] },
+	const none = { buckets: [] }
+	const found = { buckets: [{ name: 'production-files' }] }
+	const near = { buckets: [{ name: 'production-files-2' }] }
+	/** What each listing answers; the ones not named answer a bucket of a similar name only. */
+	const account = (at: { eu?: unknown; none?: unknown; us?: unknown }) =>
+		mockContext({
+			'[eu] GET /r2/buckets': at.eu ?? near,
+			'[us] GET /r2/buckets': at.us ?? near,
+			'GET /r2/buckets': at.none ?? near,
 			'[eu] POST /r2/buckets': {},
 		})
+	const recorded = { name: 'production-files' }
+	const inside = { name: 'production-files', jurisdiction: EU }
+
+	test('is created with the header and without a location hint', async () => {
+		const { context, calls } = account({})
 		const state = await bucket.apply({ context, dryRun: false })
-		expect(state).toEqual({ name: 'production-files', jurisdiction: 'eu' })
+		expect(state).toEqual(inside)
+		expect(calls.map(c => c.headers?.['cf-r2-jurisdiction'])).toEqual(['eu', undefined, 'us', 'eu'])
+		expect(calls[0]?.url).toBe('/r2/buckets?per_page=1000&name_contains=production-files')
 		expect(wire(calls.at(-1))).toEqual({
 			method: 'POST',
 			url: '/r2/buckets',
@@ -78,38 +92,65 @@ describe('R2 bucket in a jurisdiction', () => {
 		])
 	})
 
+	test('is bound there before any state exists', () => {
+		expect(bucket.configureBinding({ config, binding: 'B', env: 'local' }).r2_buckets?.[0]?.jurisdiction).toBe('eu')
+	})
+
 	test('is adopted when it lies there', async () => {
-		const { context, calls } = mockContext({ '[eu] GET /r2/buckets': { buckets: [{ name: 'production-files' }] } })
-		expect(await bucket.apply({ context, dryRun: false })).toEqual({ name: 'production-files', jurisdiction: 'eu' })
+		const { context, calls } = account({ eu: found })
+		expect(await bucket.apply({ context, dryRun: false })).toEqual(inside)
 		expect(calls).toHaveLength(1)
 	})
 
-	test('refuses a bucket of its name outside, found or recorded, and creates nothing', async () => {
-		const { context, calls } = mockContext({
-			'[eu] GET /r2/buckets': { buckets: [] },
-			'GET /r2/buckets': { buckets: [{ name: 'production-files' }] },
-		})
-		await expect(bucket.apply({ context, dryRun: false })).rejects.toThrow('already exists without a jurisdiction')
-		await expect(bucket.apply({ state: { name: 'production-files' }, context, dryRun: false })).rejects.toThrow('asks for "eu"')
-		await expect(bucket.apply({ state: { name: 'production-files', jurisdiction: 'us' }, context, dryRun: false })).rejects.toThrow('"us"')
+	test.each([{ none: found, where: 'without a jurisdiction' }, { us: found, where: 'in the jurisdiction "us"' }])(
+		'is not created beside one of its name $where',
+		async ({ where, ...at }) => {
+			const { context, calls } = account(at)
+			await expect(bucket.apply({ context, dryRun: false })).rejects.toThrow(`already exists ${where}`)
+			expect(calls.some(c => c.method !== 'GET')).toBe(false)
+		},
+	)
+
+	test('a state of an older version is the bucket in no jurisdiction, even beside one of its name inside', async () => {
+		const { context, calls } = account({ eu: found, none: found })
+		await expect(bucket.apply({ state: recorded, context, dryRun: false })).rejects.toThrow('already exists without a jurisdiction')
 		expect(calls.some(c => c.method !== 'GET')).toBe(false)
 	})
 
-	test('a state recorded before the option is completed when the bucket lies there', async () => {
-		const { context } = mockContext({ '[eu] GET /r2/buckets': { buckets: [{ name: 'production-files' }] } })
-		expect(await bucket.apply({ state: { name: 'production-files' }, context, dryRun: false })).toEqual({
-			name: 'production-files',
-			jurisdiction: 'eu',
-		})
+	test('a recorded bucket that is gone is replaced inside, adopted or created', async () => {
+		const adopted = account({ eu: found })
+		expect(await bucket.apply({ state: recorded, context: adopted.context, dryRun: false })).toEqual(inside)
+		expect(adopted.calls.some(c => c.method === 'POST')).toBe(false)
+		const created = account({ eu: none, none })
+		expect(await bucket.apply({ state: recorded, context: created.context, dryRun: false })).toEqual(inside)
+		expect(created.calls.at(-1)?.method).toBe('POST')
+	})
+
+	test('a state in another jurisdiction is refused without a request, in a dry run too', async () => {
+		const { context, calls } = mockContext({})
+		for (const dryRun of [false, true]) {
+			await expect(bucket.apply({ state: { name: 'production-files', jurisdiction: 'us' }, context, dryRun })).rejects.toThrow('"us"')
+		}
+		expect(calls).toHaveLength(0)
+	})
+
+	test('a dry run asks for nothing and says what it did not check', async () => {
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+		const { context, calls } = mockContext({})
+		expect(await bucket.apply({ context, dryRun: true })).toEqual(inside)
+		expect(warn).not.toHaveBeenCalled()
+		expect(await bucket.apply({ state: recorded, context, dryRun: true })).toEqual(recorded)
+		expect(warn).toHaveBeenCalledTimes(1)
+		expect(calls).toHaveLength(0)
+		warn.mockRestore()
 	})
 
 	test('stays bound and deletable where it lies after the option is dropped', async () => {
-		const state = { name: 'production-files', jurisdiction: EU }
 		const { context, calls } = mockContext({ '[eu] DELETE /r2/buckets/production-files': {} })
 		const plain = new R2Bucket({ name: 'files' })
-		expect(await plain.apply({ state, context, dryRun: false })).toEqual(state)
-		expect(plain.configureBinding({ config, binding: 'B', state, env: 'production' }).r2_buckets?.[0]?.jurisdiction).toBe('eu')
-		await R2BucketDestroyer({ state, context })
+		expect(await plain.apply({ state: inside, context, dryRun: false })).toEqual(inside)
+		expect(plain.configureBinding({ config, binding: 'B', state: inside, env: 'production' }).r2_buckets?.[0]?.jurisdiction).toBe('eu')
+		await R2BucketDestroyer({ state: inside, context })
 		expect(calls).toHaveLength(1)
 	})
 })
@@ -162,6 +203,10 @@ describe.each([
 		const { context, calls } = mockContext({})
 		expect(await resource.apply({ state: inside, context, dryRun: false })).toEqual(inside)
 		expect(await resource.apply({ context, dryRun: true })).toMatchObject({ name: 'production-x' })
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+		expect(await resource.apply({ state: recorded, context, dryRun: true })).toEqual(recorded)
+		expect(warn).toHaveBeenCalledTimes(1)
+		warn.mockRestore()
 		expect(calls).toHaveLength(0)
 	})
 })
@@ -177,4 +222,43 @@ test('a workflow and a container write theirs into the config', () => {
 	expect(workflow.workflows?.[0]?.jurisdiction).toBe('eu')
 	const container = new Container({ name: 'c', className: 'C', image: 'i', maxInstances: 1, instanceType: 'basic', jurisdiction: 'eu' })
 	expect(container.configureBinding({ config, binding: 'C', env: 'local' }).containers?.[0]?.constraints).toEqual({ jurisdiction: 'eu' })
+})
+
+describe('one resource defined twice', () => {
+	const applier = { applyResource: () => Promise.resolve(undefined) }
+	const generate = (first: Queue, second: Queue) =>
+		new ResourceProcessor(applier, () => Promise.resolve()).process({
+			env: 'local',
+			definition: new Worker({
+				dir: '/nonexistent',
+				name: 'w',
+				main: 'x.ts',
+				compatibility_flags: [],
+				bindings: { A: first, B: new Worker({ dir: '/nonexistent/b', name: 'b', main: 'x.ts', compatibility_flags: [], bindings: { B: second } }) },
+			}),
+		})
+
+	test('is refused when the two ask for different jurisdictions, in either order', async () => {
+		const plain = new Queue({ name: 'q', binding: 'producer' })
+		const inEu = new Queue({ name: 'q', binding: 'consumer', jurisdiction: 'eu' })
+		await expect(generate(plain, inEu)).rejects.toThrow("queue 'q' is defined more than once with a different jurisdiction")
+		await expect(generate(inEu, plain)).rejects.toThrow('different jurisdiction')
+		expect(await generate(plain, new Queue({ name: 'q', binding: 'consumer' }))).toHaveLength(2)
+		expect(await generate(inEu, new Queue({ name: 'q', binding: 'producer', jurisdiction: 'eu' }))).toHaveLength(2)
+	})
+})
+
+test('the client sends the headers a resource asks for', async () => {
+	const sent: Headers[] = []
+	const fetched = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(
+		(_url: unknown, init?: RequestInit) => {
+			sent.push(new Headers(init?.headers))
+			return Promise.resolve(Response.json({ success: true, result: { buckets: [{ name: 'production-files' }] } }))
+		},
+		{ preconnect: () => {} },
+	))
+	const client = new CloudflareClient({ accountId: 'a', getToken: () => Promise.resolve('t') })
+	await new R2Bucket({ name: 'files', jurisdiction: 'eu' }).apply({ context: { env: 'production', client }, dryRun: false })
+	expect(sent.map(headers => headers.get('cf-r2-jurisdiction'))).toEqual(['eu'])
+	fetched.mockRestore()
 })

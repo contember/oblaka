@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import type { Worker } from '../resources'
 import type { Config, DefineFn, Resource } from '../types'
+import { requestedJurisdiction } from '../utils/jurisdiction'
 import { deleteDurableObjectClasses, getBoundDurableObjectClasses, getRemovedDurableObjects, validateDurableObjects } from './durable-objects'
 import { tryReadFile } from './utils/fs'
 import { isWorker } from './utils/resource-kind'
@@ -72,10 +73,21 @@ export class ResourceProcessor {
 	/** Checks every worker in the tree before any resource is applied or any config is written. */
 	private async validate(root: Worker): Promise<void> {
 		const queue = [root]
+		const jurisdictions = new Map<string, unknown>()
 		while (queue.length) {
 			const worker = queue.shift()!
 			validateDurableObjects(worker, await this.readExistingConfig(worker))
 			for (const binding of Object.values(worker.options.bindings ?? {})) {
+				// The first definition of a resource creates it, so one that disagrees would decide by its position.
+				if (binding && 'apply' in binding) {
+					const { resource, id } = binding.getId()
+					const key = `${resource}:${id}`
+					const jurisdiction = requestedJurisdiction(binding)
+					if (jurisdictions.has(key) && jurisdictions.get(key) !== jurisdiction) {
+						throw new Error(`${resource} '${id}' is defined more than once with a different jurisdiction. Set the same one everywhere.`)
+					}
+					jurisdictions.set(key, jurisdiction)
+				}
 				if (isWorker(binding)) {
 					queue.push(binding)
 				}

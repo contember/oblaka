@@ -1,5 +1,5 @@
 import type { BindableResource, Config, Context, Region, ResourceDestroyer } from '../types'
-import { assertJurisdiction, type Jurisdiction } from '../utils/jurisdiction'
+import { assertJurisdiction, type Jurisdiction, needsLookup } from '../utils/jurisdiction'
 
 export interface R2BucketState {
 	name: string
@@ -11,14 +11,17 @@ export interface R2BucketState {
 const jurisdictionHeaders = (jurisdiction: Jurisdiction | undefined): { headers?: Record<string, string> } =>
 	jurisdiction === undefined ? {} : { headers: { 'cf-r2-jurisdiction': jurisdiction } }
 
-const bucketExists = async (context: Context, name: string, jurisdiction: Jurisdiction | undefined): Promise<boolean> => {
-	const existing = await context.client.fetch<{ buckets: { name: string }[] }>({
-		url: `/r2/buckets?per_page=1000`,
-		method: 'GET',
-		...jurisdictionHeaders(jurisdiction),
-	})
+const listed = async (context: Context, url: string, name: string, jurisdiction: Jurisdiction | undefined): Promise<boolean> => {
+	const existing = await context.client.fetch<{ buckets: { name: string }[] }>({ url, method: 'GET', ...jurisdictionHeaders(jurisdiction) })
 	return existing.buckets?.some(b => b.name === name) ?? false
 }
+
+/** The filter keeps the answer under the API's page of 1000: a bucket missed here would be hidden by a new, empty one. */
+const bucketLies = (context: Context, name: string, jurisdiction: Jurisdiction | undefined): Promise<boolean> =>
+	listed(context, `/r2/buckets?per_page=1000&name_contains=${encodeURIComponent(name)}`, name, jurisdiction)
+
+/** Where else a bucket may lie. FedRAMP is left out: an account without access to it gets an error, not an empty list. */
+const SEARCHED: readonly (Jurisdiction | undefined)[] = [undefined, 'eu', 'us']
 
 export class R2Bucket implements BindableResource<R2BucketState> {
 	constructor(
@@ -54,40 +57,49 @@ export class R2Bucket implements BindableResource<R2BucketState> {
 
 	async apply(args: { state?: R2BucketState; context: Context; dryRun: boolean }): Promise<R2BucketState> {
 		const { jurisdiction } = this.options
+		let name = `${args.context.env}-${this.options.name}`
 		if (args.state) {
-			if (jurisdiction === undefined || args.state.jurisdiction === jurisdiction || args.dryRun) return args.state
-			const inside = args.state.jurisdiction === undefined && await bucketExists(args.context, args.state.name, jurisdiction)
-			assertJurisdiction(`R2 bucket "${args.state.name}"`, jurisdiction, inside ? jurisdiction : args.state.jurisdiction)
-			return { ...args.state, jurisdiction }
+			const { state } = args
+			const what = `R2 bucket "${state.name}"`
+			if (!needsLookup(jurisdiction, { what, recorded: state.jurisdiction, dryRun: args.dryRun })) return state
+			// The recorded bucket is the one in no jurisdiction, even where the jurisdiction holds another of the same name.
+			if (await bucketLies(args.context, state.name, undefined)) assertJurisdiction(what, jurisdiction, undefined)
+			name = state.name
 		}
-		const remoteName = `${args.context.env}-${this.options.name}`
-		const state: R2BucketState = { name: remoteName, ...(jurisdiction === undefined ? {} : { jurisdiction }) }
+		const result: R2BucketState = { name, ...(jurisdiction === undefined ? {} : { jurisdiction }) }
 
 		if (args.dryRun) {
-			return state
+			return result
 		}
 
 		// Adopt an existing bucket instead of failing on create. On lost state a
 		// blind create returns a conflict for the already-existing bucket; look
 		// it up by name and adopt it (bucket contents are untouched either way).
-		if (await bucketExists(args.context, remoteName, jurisdiction)) {
-			return state
+		const exists = jurisdiction === undefined
+			? listed(args.context, `/r2/buckets?per_page=1000`, name, undefined)
+			: bucketLies(args.context, name, jurisdiction)
+		if (await exists) {
+			return result
 		}
-		// A bucket of this name outside the jurisdiction holds data a new, empty one would hide.
-		if (jurisdiction !== undefined && await bucketExists(args.context, remoteName, undefined)) {
-			assertJurisdiction(`R2 bucket "${remoteName}"`, jurisdiction, undefined)
+		// Cloudflare accepts the name again in another jurisdiction, and the new, empty bucket would hide the data.
+		if (jurisdiction !== undefined) {
+			for (const other of SEARCHED) {
+				if (other !== jurisdiction && await bucketLies(args.context, name, other)) {
+					assertJurisdiction(`R2 bucket "${name}"`, jurisdiction, other)
+				}
+			}
 		}
 
 		await args.context.client.fetch({
 			url: `/r2/buckets`,
 			method: 'POST',
 			body: {
-				name: remoteName,
+				name,
 				...(jurisdiction === undefined ? { locationHint: this.options.locationHint } : {}),
 			},
 			...jurisdictionHeaders(jurisdiction),
 		})
-		return state
+		return result
 	}
 }
 
