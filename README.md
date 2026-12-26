@@ -62,6 +62,21 @@ export default define(({ env }) => {
 })
 ```
 
+### Keep data in a jurisdiction
+
+`D1Database`, `R2Bucket`, `Queue`, `Workflow` and `Container` take `jurisdiction: 'eu' | 'us' | 'fedramp'`:
+
+```typescript
+new R2Bucket({ name: 'uploads', jurisdiction: 'eu' })
+```
+
+Cloudflare sets a jurisdiction when it creates the resource and never changes it. So:
+
+- A deploy fails, and creates nothing, when a D1 database, R2 bucket or queue of that name already exists outside the jurisdiction. A Workflow or a Container is checked by Cloudflare, not by oblaka.
+- Dropping the option later moves nothing. A bucket recorded in the state stays bound where it lies.
+- `locationHint` is not sent together with `jurisdiction`.
+- A Durable Object takes its jurisdiction in code, `env.ROOM.jurisdiction('eu')`, so there is no option for it.
+
 ### Generate local config
 
 Generates a `wrangler.jsonc` config inside each worker directory:

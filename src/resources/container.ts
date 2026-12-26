@@ -1,4 +1,5 @@
 import type { BindableResource, Config, Context, ResourceDestroyer } from '../types'
+import type { Jurisdiction } from '../utils/jurisdiction'
 import { withDurableObjectClass } from '../utils/migrations'
 
 export interface ContainerState {
@@ -28,6 +29,8 @@ export class Container implements BindableResource<ContainerState> {
 			 * Build-time variables, equivalent to using --build-arg with docker build. If you want to provide environment variables to your container at runtime, you should use secret bindings or envVars on the Container class.
 			 */
 			imageVars?: Record<string, string>
+			/** Where instances may be placed (`constraints.jurisdiction`), under the `default` scheduling policy. */
+			jurisdiction?: Jurisdiction
 		},
 	) {}
 
@@ -61,6 +64,7 @@ export class Container implements BindableResource<ContainerState> {
 					max_instances: this.options.maxInstances,
 					rollout_active_grace_period: this.options.rolloutActiveGracePeriod,
 					image_vars: this.options.imageVars,
+					...(this.options.jurisdiction === undefined ? {} : { constraints: { jurisdiction: this.options.jurisdiction } }),
 				},
 			],
 			durable_objects: {
