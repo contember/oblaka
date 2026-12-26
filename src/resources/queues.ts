@@ -1,8 +1,17 @@
 import type { BindableResource, Config, Context, ResourceDestroyer } from '../types'
+import { assertJurisdiction, type Jurisdiction, needsLookup } from '../utils/jurisdiction'
 
 export interface QueueState {
 	id: string
 	name: string
+	/** Absent for a queue in no jurisdiction, and in state recorded before the option existed. */
+	jurisdiction?: Jurisdiction
+}
+
+const assertQueueIn = async (context: Context, queue: QueueState, jurisdiction: Jurisdiction): Promise<QueueState> => {
+	const actual = await context.client.fetch<{ jurisdiction?: string | null }>({ url: `/queues/${queue.id}`, method: 'GET' })
+	assertJurisdiction(`Queue "${queue.name}"`, jurisdiction, actual.jurisdiction)
+	return { ...queue, jurisdiction }
 }
 
 type QueueBindingMode = 'producer' | 'consumer' | 'both'
@@ -30,6 +39,8 @@ export class Queue implements BindableResource<QueueState> {
 			binding?: QueueBindingMode
 			producer?: QueueProducerBindingOptions | false
 			consumer?: QueueConsumerBindingOptions
+			/** Keeps the messages inside it. Set only at creation; a dead-letter queue must have the same one. */
+			jurisdiction?: Jurisdiction
 		},
 	) {}
 
@@ -41,8 +52,12 @@ export class Queue implements BindableResource<QueueState> {
 	}
 
 	public async apply(args: { state?: QueueState; context: Context; dryRun: boolean }): Promise<QueueState> {
+		const { jurisdiction } = this.options
 		if (args.state) {
-			return args.state
+			const { state } = args
+			return needsLookup(jurisdiction, { what: `Queue "${state.name}"`, recorded: state.jurisdiction, dryRun: args.dryRun })
+				? assertQueueIn(args.context, state, jurisdiction)
+				: state
 		}
 		const remoteName = `${args.context.env}-${this.options.name}`
 
@@ -62,7 +77,8 @@ export class Queue implements BindableResource<QueueState> {
 		})
 		const existingQueue = existingQueues.find(q => q.queue_name === remoteName)
 		if (existingQueue) {
-			return { id: existingQueue.queue_id, name: remoteName }
+			const adopted = { id: existingQueue.queue_id, name: remoteName }
+			return jurisdiction === undefined ? adopted : assertQueueIn(args.context, adopted, jurisdiction)
 		}
 
 		const result = await args.context.client.fetch<{ queue_id: string }>({
@@ -70,11 +86,13 @@ export class Queue implements BindableResource<QueueState> {
 			method: 'POST',
 			body: {
 				queue_name: remoteName,
+				...(jurisdiction === undefined ? {} : { jurisdiction }),
 			},
 		})
 		return {
 			id: result.queue_id,
 			name: remoteName,
+			...(jurisdiction === undefined ? {} : { jurisdiction }),
 		}
 	}
 

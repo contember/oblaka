@@ -1,8 +1,18 @@
 import type { BindableResource, Config, Context, ResourceDestroyer } from '../types'
+import { assertJurisdiction, type Jurisdiction, needsLookup } from '../utils/jurisdiction'
 
 export interface D1DatabaseState {
 	id: string
 	name: string
+	/** Absent for a database in no jurisdiction, and in state recorded before the option existed. */
+	jurisdiction?: Jurisdiction
+}
+
+/** Reads the database itself, so the answer does not depend on what the list or the state carries. */
+const assertDatabaseIn = async (context: Context, database: D1DatabaseState, jurisdiction: Jurisdiction): Promise<D1DatabaseState> => {
+	const actual = await context.client.fetch<{ jurisdiction?: string | null }>({ url: `/d1/database/${database.id}`, method: 'GET' })
+	assertJurisdiction(`D1 database "${database.name}"`, jurisdiction, actual.jurisdiction)
+	return { ...database, jurisdiction }
 }
 
 export class D1Database implements BindableResource<D1DatabaseState> {
@@ -11,6 +21,8 @@ export class D1Database implements BindableResource<D1DatabaseState> {
 			name: string
 			migrationsDir?: string
 			locationHint?: string
+			/** Keeps the database inside it. Set only at creation; `locationHint` is then not sent. */
+			jurisdiction?: Jurisdiction
 		},
 	) {}
 
@@ -37,8 +49,12 @@ export class D1Database implements BindableResource<D1DatabaseState> {
 	}
 
 	async apply(args: { state?: D1DatabaseState; context: Context; dryRun: boolean }): Promise<D1DatabaseState> {
+		const { jurisdiction } = this.options
 		if (args.state) {
-			return args.state
+			const { state } = args
+			return needsLookup(jurisdiction, { what: `D1 database "${state.name}"`, recorded: state.jurisdiction, dryRun: args.dryRun })
+				? assertDatabaseIn(args.context, state, jurisdiction)
+				: state
 		}
 		const remoteName = `${args.context.env}-${this.options.name}`
 		if (args.dryRun) {
@@ -58,7 +74,8 @@ export class D1Database implements BindableResource<D1DatabaseState> {
 		})
 		const existingDatabase = existingDatabases.find(d => d.name === remoteName)
 		if (existingDatabase) {
-			return { name: remoteName, id: existingDatabase.uuid }
+			const adopted = { name: remoteName, id: existingDatabase.uuid }
+			return jurisdiction === undefined ? adopted : assertDatabaseIn(args.context, adopted, jurisdiction)
 		}
 
 		const result = await args.context.client.fetch<{ uuid: string }>({
@@ -66,12 +83,13 @@ export class D1Database implements BindableResource<D1DatabaseState> {
 			method: 'POST',
 			body: {
 				name: remoteName,
-				primary_location_hint: this.options.locationHint,
+				...(jurisdiction === undefined ? { primary_location_hint: this.options.locationHint } : { jurisdiction }),
 			},
 		})
 		return {
 			name: remoteName,
 			id: result.uuid,
+			...(jurisdiction === undefined ? {} : { jurisdiction }),
 		}
 	}
 }

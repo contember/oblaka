@@ -1,4 +1,5 @@
 import type { BindableResource, Config, Context, ResourceDestroyer } from '../types'
+import type { Jurisdiction } from '../utils/jurisdiction'
 
 export interface WorkflowState {
 	name: string
@@ -9,6 +10,8 @@ export class Workflow implements BindableResource<WorkflowState> {
 		public readonly options: {
 			name: string
 			className: string
+			/** Where instances run and store their data. Cloudflare sets it when the Workflow is created. */
+			jurisdiction?: Jurisdiction
 		},
 	) {}
 
@@ -28,6 +31,7 @@ export class Workflow implements BindableResource<WorkflowState> {
 					binding: args.binding,
 					class_name: this.options.className,
 					name: args.state?.name ?? this.options.name,
+					...(this.options.jurisdiction === undefined ? {} : { jurisdiction: this.options.jurisdiction }),
 				},
 			],
 		}

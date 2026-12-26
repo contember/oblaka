@@ -62,6 +62,25 @@ export default define(({ env }) => {
 })
 ```
 
+### Keep data in a jurisdiction
+
+`D1Database`, `R2Bucket`, `Queue`, `Workflow` and `Container` take `jurisdiction: 'eu' | 'us' | 'fedramp'`:
+
+```typescript
+new R2Bucket({ name: 'uploads', jurisdiction: 'eu' })
+```
+
+Cloudflare sets the jurisdiction of a database, bucket, queue or Workflow when it creates it and never changes it. So:
+
+- A deploy fails when a D1 database, R2 bucket or queue of that name already exists elsewhere, and does not create a second one. (A bucket in `fedramp` is not looked for.) A Workflow is checked by wrangler.
+- Dropping the option later moves nothing. A bucket recorded in the state stays bound where it lies. If the state is lost too, the bucket is not found, and a new, empty one is created outside: keep the option as long as the bucket exists.
+- `locationHint` is not sent together with `jurisdiction`.
+- Every definition of one resource must name the same jurisdiction.
+
+For a `Container` it is a placement constraint of the running instances (`constraints.jurisdiction`), which applies as long as the option is set. A Durable Object takes its jurisdiction in code, `env.ROOM.jurisdiction('eu')`, so there is no option for it.
+
+An older wrangler does not know these fields and would place the resource anywhere: a Workflow's jurisdiction needs 4.152, a container's 4.84, and `us` for a container 4.147.
+
 ### Generate local config
 
 Generates a `wrangler.jsonc` config inside each worker directory:
