@@ -79,7 +79,7 @@ Cloudflare sets the jurisdiction of a database, bucket, queue or Workflow when i
 
 For a `Container` it is a placement constraint of the running instances (`constraints.jurisdiction`), which applies as long as the option is set. A Durable Object takes its jurisdiction in code, `env.ROOM.jurisdiction('eu')`, so there is no option for it.
 
-A Workflow's jurisdiction needs wrangler 4.152 or newer. An older one does not know the field.
+An older wrangler does not know these fields and would place the resource anywhere: a Workflow's jurisdiction needs 4.152, a container's 4.84, and `us` for a container 4.147.
 
 ### Generate local config
 

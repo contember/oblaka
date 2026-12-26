@@ -102,11 +102,15 @@ describe('R2 bucket in a jurisdiction', () => {
 		expect(calls).toHaveLength(1)
 	})
 
-	test.each([{ none: found, where: 'without a jurisdiction' }, { us: found, where: 'in the jurisdiction "us"' }])(
+	test.each([
+		{ none: found, where: 'without a jurisdiction', remedy: 'or drop `jurisdiction`' },
+		{ us: found, where: 'in the jurisdiction "us"', remedy: "or set `jurisdiction: 'us'`" },
+	])(
 		'is not created beside one of its name $where',
-		async ({ where, ...at }) => {
+		async ({ where, remedy, ...at }) => {
 			const { context, calls } = account(at)
 			await expect(bucket.apply({ context, dryRun: false })).rejects.toThrow(`already exists ${where}`)
+			await expect(bucket.apply({ context, dryRun: false })).rejects.toThrow(remedy)
 			expect(calls.some(c => c.method !== 'GET')).toBe(false)
 		},
 	)
@@ -124,6 +128,9 @@ describe('R2 bucket in a jurisdiction', () => {
 		const created = account({ eu: none, none })
 		expect(await bucket.apply({ state: recorded, context: created.context, dryRun: false })).toEqual(inside)
 		expect(created.calls.at(-1)?.method).toBe('POST')
+		const renamed = mockContext({ '[eu] GET /r2/buckets': none, '[us] GET /r2/buckets': none, 'GET /r2/buckets': none, '[eu] POST /r2/buckets': {} })
+		await bucket.apply({ state: { name: 'its-own-name' }, context: renamed.context, dryRun: false })
+		expect(renamed.calls.at(-1)?.body).toEqual({ name: 'its-own-name' })
 	})
 
 	test('a state in another jurisdiction is refused without a request, in a dry run too', async () => {

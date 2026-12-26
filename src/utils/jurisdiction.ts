@@ -4,10 +4,11 @@ export type Jurisdiction = 'eu' | 'us' | 'fedramp'
 /** Refuse a resource that lies elsewhere than its definition asks: the only way there is a new resource. */
 export const assertJurisdiction = (what: string, requested: Jurisdiction, actual: string | null | undefined): void => {
 	if (actual === requested) return
+	const [where, remedy] = actual
+		? [`in the jurisdiction "${actual}"`, `set \`jurisdiction: '${actual}'\``]
+		: ['without a jurisdiction', 'drop `jurisdiction`']
 	throw new Error(
-		`${what} already exists ${
-			actual ? `in the jurisdiction "${actual}"` : 'without a jurisdiction'
-		}, but its definition asks for "${requested}". Cloudflare cannot change it; give the resource another name, or drop \`jurisdiction\``,
+		`${what} already exists ${where}, but its definition asks for "${requested}". Cloudflare cannot change it; give the resource another name, or ${remedy}`,
 	)
 }
 
@@ -22,7 +23,7 @@ export const needsLookup = (
 	if (requested === undefined || recorded === requested) return false
 	if (recorded !== undefined) assertJurisdiction(what, requested, recorded)
 	if (!dryRun) return true
-	console.warn(`[DRY RUN] ${what} was not checked: the deploy fails unless it lies in the jurisdiction "${requested}"`)
+	console.warn(`[DRY RUN] ${what} was not checked: the deploy fails if it lies outside the jurisdiction "${requested}"`)
 	return false
 }
 
